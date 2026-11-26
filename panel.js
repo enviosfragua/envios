@@ -483,8 +483,12 @@
     const panel = $('#tracking-qr-scanner');
     const message = $('#tracking-qr-message');
     panel.hidden = false;
-    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      message.textContent = 'La cámara requiere abrir el sitio con HTTPS. También puedes escribir el número de guía.';
+    if (!window.isSecureContext) {
+      message.textContent = 'La cámara en vivo requiere abrir el sitio con HTTPS. También puedes tomar una foto del QR.';
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      message.textContent = 'Este navegador no permite cámara en vivo en esta ventana. Usa Abrir en Chrome o toca Tomar foto del QR.';
       return;
     }
     try {
@@ -492,12 +496,17 @@
       if ('BarcodeDetector' in window) {
         try { qrDetector = new window.BarcodeDetector({formats:['qr_code']}); } catch (_) { qrDetector = null; }
       }
-      if (!qrDetector && typeof window.jsQR !== 'function') throw new Error('No se cargó el lector QR. Revisa tu conexión a internet y vuelve a intentar.');
       message.textContent = 'Solicitando permiso para abrir la cámara...';
-      qrCameraStream = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+      try {
+        qrCameraStream = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+      } catch (cameraError) {
+        if (!cameraError || !['OverconstrainedError','NotFoundError'].includes(cameraError.name)) throw cameraError;
+        qrCameraStream = await navigator.mediaDevices.getUserMedia({video:true,audio:false});
+      }
       const video = $('#tracking-qr-video');
       video.srcObject = qrCameraStream;
       await video.play();
+      if (!qrDetector && typeof window.jsQR !== 'function') throw new Error('La cámara abrió, pero no cargó el lector QR. Revisa la conexión a internet y vuelve a intentar.');
       message.textContent = 'Apunta la cámara al código QR.';
       scanQrFrame();
     } catch (error) {
