@@ -17,6 +17,7 @@
   let qrCameraStream = null;
   let qrScanTimer = 0;
   let qrDetector = null;
+  let qrFallbackCanvas = null;
   const views = {home:{hash:'inicio',title:'Inicio',heading:'home-heading'},guides:{hash:'guias',title:'Guías enviadas',heading:'guides-heading'},form:{hash:'nuevo-envio',title:'Formulario de envío',heading:'form-heading'},tracking:{hash:'seguimiento',title:'Seguimiento de guía',heading:'tracking-heading'}};
 
   function switchView(name, focus = true, updateHash = true) {
@@ -486,12 +487,13 @@
       message.textContent = 'La cámara requiere abrir el sitio con HTTPS. También puedes escribir el número de guía.';
       return;
     }
-    if (!('BarcodeDetector' in window)) {
-      message.textContent = 'Este navegador no permite leer QR con la cámara. Escribe el número de guía.';
-      return;
-    }
     try {
-      qrDetector = new window.BarcodeDetector({formats:['qr_code']});
+      qrDetector = null;
+      if ('BarcodeDetector' in window) {
+        try { qrDetector = new window.BarcodeDetector({formats:['qr_code']}); } catch (_) { qrDetector = null; }
+      }
+      if (!qrDetector && typeof window.jsQR !== 'function') throw new Error('No se cargó el lector QR. Revisa tu conexión a internet y vuelve a intentar.');
+      message.textContent = 'Solicitando permiso para abrir la cámara...';
       qrCameraStream = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
       const video = $('#tracking-qr-video');
       video.srcObject = qrCameraStream;
@@ -500,15 +502,30 @@
       scanQrFrame();
     } catch (error) {
       releaseQrCamera();
-      message.textContent = error && error.name === 'NotAllowedError' ? 'Permite el acceso a la cámara para escanear.' : 'No se pudo abrir la cámara. Escribe el número de guía.';
+      message.textContent = error && error.name === 'NotAllowedError' ? 'El navegador bloqueó la cámara. Activa el permiso de Cámara para este sitio y vuelve a intentar.' : error && error.name === 'NotFoundError' ? 'No se encontró una cámara disponible en este dispositivo.' : error && error.message ? error.message : 'No se pudo abrir la cámara. Revisa el permiso del navegador.';
     }
   }
   async function scanQrFrame() {
     if (!qrCameraStream) return;
     try {
-      const codes = await qrDetector.detect($('#tracking-qr-video'));
-      if (codes.length) {
-        const numero = guideNumberFromQr(codes[0].rawValue);
+      const video = $('#tracking-qr-video');
+      let rawValue = '';
+      if (qrDetector) {
+        const codes = await qrDetector.detect(video);
+        if (codes.length) rawValue = codes[0].rawValue;
+      } else if (video.videoWidth && video.videoHeight && typeof window.jsQR === 'function') {
+        if (!qrFallbackCanvas) qrFallbackCanvas = document.createElement('canvas');
+        const scale = Math.min(1,720 / video.videoWidth);
+        qrFallbackCanvas.width = Math.round(video.videoWidth * scale);
+        qrFallbackCanvas.height = Math.round(video.videoHeight * scale);
+        const context = qrFallbackCanvas.getContext('2d',{willReadFrequently:true});
+        context.drawImage(video,0,0,qrFallbackCanvas.width,qrFallbackCanvas.height);
+        const image = context.getImageData(0,0,qrFallbackCanvas.width,qrFallbackCanvas.height);
+        const code = window.jsQR(image.data,image.width,image.height,{inversionAttempts:'dontInvert'});
+        if (code) rawValue = code.data;
+      }
+      if (rawValue) {
+        const numero = guideNumberFromQr(rawValue);
         if (numero) {
           $('#tracking-number').value = numero;
           stopQrScanner();
@@ -519,6 +536,33 @@
       }
     } catch (_) {}
     qrScanTimer = setTimeout(scanQrFrame,220);
+  }
+  function readQrPhoto(event) {
+    const file = event.target.files && event.target.files[0];
+    event.target.value = '';
+    if (!file) return;
+    if (typeof window.jsQR !== 'function') { notify('No se cargó el lector QR. Revisa la conexión e intenta de nuevo.',true); return; }
+    const image = new Image();
+    const imageUrl = URL.createObjectURL(file);
+    image.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(1,1600 / Math.max(image.naturalWidth,image.naturalHeight));
+        canvas.width = Math.max(1,Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1,Math.round(image.naturalHeight * scale));
+        const context = canvas.getContext('2d',{willReadFrequently:true});
+        context.drawImage(image,0,0,canvas.width,canvas.height);
+        const pixels = context.getImageData(0,0,canvas.width,canvas.height);
+        const code = window.jsQR(pixels.data,pixels.width,pixels.height);
+        const numero = code && guideNumberFromQr(code.data);
+        if (!numero) { notify('No se encontró un número de guía en la foto. Enfoca mejor el QR e intenta de nuevo.',true); return; }
+        $('#tracking-number').value = numero;
+        $('#tracking-form').requestSubmit();
+      } catch (_) { notify('No se pudo leer la foto del QR. Intenta tomarla otra vez.',true); }
+      finally { URL.revokeObjectURL(imageUrl); }
+    };
+    image.onerror = () => { URL.revokeObjectURL(imageUrl); notify('No se pudo abrir la foto del QR.',true); };
+    image.src = imageUrl;
   }
   function releaseQrCamera() {
     clearTimeout(qrScanTimer);
@@ -544,6 +588,8 @@
     on('#btn-new','click',() => {resetForm(); switchView('form');});
     on('#tracking-form','submit',trackGuide);
     on('#btn-start-qr-scan','click',startQrScanner);
+    on('#btn-take-qr-photo','click',() => $('#tracking-qr-photo').click());
+    on('#tracking-qr-photo','change',readQrPhoto);
     on('#btn-stop-qr-scan','click',stopQrScanner);
     on('#tracking-result','click',event => {
       const clearButton = event.target.closest('[data-clear-signature]');
