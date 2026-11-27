@@ -117,7 +117,7 @@ function publicGuide_(guide) {
   return {
     Numero:guide.Numero || '', Estado:guide.Estado || '', Remitente:guide.Remitente || '',
     Destinatario:guide.Destinatario || '', Direccion:guide.Direccion || '', Peso:guide.Peso || '',
-    Fecha:guide.Fecha || '', Observaciones:guide.Observaciones || '', Pedidos:guide.Pedidos || ''
+    Fecha:guide.Fecha || '', SalidaEn:guide.SalidaEn || '', Observaciones:guide.Observaciones || '', Pedidos:guide.Pedidos || ''
   };
 }
 
