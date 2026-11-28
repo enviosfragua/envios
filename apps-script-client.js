@@ -1,7 +1,7 @@
 /* Los datos de envíos viven en el servidor. Solo el token de sesión dura en la pestaña. */
 (function () {
   'use strict';
-  const endpoint = 'https://script.google.com/macros/s/AKfycbypH8XjgsxFSccZUnNCyztB7abFM1ZLkdxm6BiMWD0t_aweJgRGDQgiB1RoqbM0i1_RJQ/exec';
+  const endpoint = 'https://script.google.com/macros/s/AKfycbzl9ZzgKT8f7cTerG7SeKy_eW7XJhhyHfmASEkhD5sGaOSHvx_wIgaphRnRLgy79P3phw/exec';
   const key = 'fragua_session_token';
   let sessionToken = sessionStorage.getItem(key) || '';
 

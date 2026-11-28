@@ -14,12 +14,11 @@
   function qrMarkup(guide) {
     if (!window.QRCode) throw new Error('Falta cargar vendor/qrcode.min.js para generar el QR.');
     const numero = String(guide.numero || '').trim();
-    const url = new URL('consulta_externa.html', document.baseURI);
+    const url = new URL('https://script.google.com/macros/s/AKfycbzl9ZzgKT8f7cTerG7SeKy_eW7XJhhyHfmASEkhD5sGaOSHvx_wIgaphRnRLgy79P3phw/exec');
+    url.searchParams.set('action','guide');
     url.searchParams.set('numero',numero);
-    const online = /^https?:$/.test(url.protocol) && !/^(localhost|127\.0\.0\.1)$/i.test(url.hostname);
-    const text = online ? url.href : 'FRAGUA | GUIA: ' + numero + ' | ESTADO: ' + String(guide.estado || 'Sin estado');
     const node = document.createElement('div');
-    new QRCode(node,{text,width:256,height:256,correctLevel:QRCode.CorrectLevel.M});
+    new QRCode(node,{text:url.href,width:256,height:256,correctLevel:QRCode.CorrectLevel.M});
     const source = node.querySelector('canvas');
     if (!source) throw new Error('No se pudo generar el QR de la guía.');
     const canvas = document.createElement('canvas');
@@ -27,7 +26,7 @@
     const ctx=canvas.getContext('2d');
     ctx.fillStyle='#fff';ctx.fillRect(0,0,320,320);ctx.drawImage(source,24,24,272,272);
     const image = '<img class="guide-qr-image" src="' + canvas.toDataURL('image/png') + '" alt="QR de la guía ' + escape(numero) + '">';
-    return (online ? '<a href="' + escape(url.href) + '" target="_blank" rel="noopener">' + image + '</a>' : image) + '<strong>' + (online ? 'Consultar envío' : 'Identificación del envío') + '</strong>';
+    return '<a href="' + escape(url.href) + '" target="_blank" rel="noopener">' + image + '</a><strong>Ver ficha y firmar</strong>';
   }
   function barcodeMarkup(value) {
     const patterns = {

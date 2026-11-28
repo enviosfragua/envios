@@ -8,6 +8,7 @@ function doGet(e) {
   var p = e && e.parameter || {};
   try {
     var action = String(p.action || 'search').toLowerCase();
+    if (action === 'guide') return publicGuidePage_(p.numero, '');
     if (action !== 'search') throw new Error('Esta operación requiere POST.');
     return jsonOut_(handleSearch_(p), p.callback);
   } catch (err) { return apiError_(err, p.callback); }
@@ -17,6 +18,14 @@ function doPost(e) {
   var p = merge_(e && e.parameter || {}, parseBody_(e));
   try {
     var action = String(p.action || '').toLowerCase();
+    if (action === 'public-sign-delivery') {
+      var message = '';
+      try {
+        withScriptLock_(function(){ handlePublicSignDelivery_(p); });
+        message = 'La firma quedó guardada y la entrega fue confirmada.';
+      } catch (signError) { message = String(signError && signError.message || signError); }
+      return publicGuidePage_(p.numero, message);
+    }
     var result;
     if (action === 'login') result = handleLogin_(p);
     else if (action === 'session') result = { ok: true, user: requireSession_(p) };
@@ -176,6 +185,62 @@ function handleSignDelivery_(p) {
   sheet.getRange(rowIndex, 1, 1, headers.length).setValues([headers.map(function(h){ return guide[h] != null ? guide[h] : ''; })]);
   SpreadsheetApp.flush();
   return { ok:true, numero:numero, estado:guide.Estado, recibidoPor:receiver, entregadoPor:guide.EntregadoPor, entregadoEn:now };
+}
+
+function handlePublicSignDelivery_(p) {
+  var numero = String(p.numero || '').trim();
+  var receiver = String(p.recibidoPor || '').replace(/[\r\n\t]/g, ' ').trim();
+  var signature = String(p.firma || '').trim();
+  if (!numero) throw new Error('Falta el número de guía.');
+  if (!receiver || receiver.length > 120) throw new Error('Escribe el nombre de quien recibe.');
+  if (signature.length > 40000 || !/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(signature)) throw new Error('La firma no es válida. Vuelve a firmar dentro del recuadro.');
+  var sheet = guidesSheet_(false);
+  if (!sheet) throw new Error('No hay guías registradas.');
+  ensureHeaders_(sheet);
+  var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(function(h){ return String(h || '').trim(); });
+  var rowIndex = findGuideRow_(sheet, headers, numero);
+  if (rowIndex < 0) throw new Error('No se encontró la guía.');
+  var guide = rowToObj_(headers, sheet.getRange(rowIndex, 1, 1, headers.length).getValues()[0]);
+  if (normalizeHeader_(guide.Estado).indexOf('transito') < 0) throw new Error('La firma estará disponible cuando la guía esté en tránsito.');
+  if (guide.FirmaEntrega) throw new Error('Esta guía ya tiene una firma de entrega guardada.');
+  var now = new Date().toISOString();
+  guide.Estado = 'Entregado';
+  guide.RecibidoPor = receiver;
+  guide.FirmaEntrega = signature;
+  guide.EntregadoPor = 'Firma confirmada desde QR';
+  guide.EntregadoEn = now;
+  guide.ActualizadoEn = now;
+  sheet.getRange(rowIndex, 1, 1, headers.length).setValues([headers.map(function(h){ return guide[h] != null ? guide[h] : ''; })]);
+  SpreadsheetApp.flush();
+}
+
+function publicGuidePage_(numero, message) {
+  numero = String(numero || '').trim();
+  var guide = null;
+  if (numero) {
+    var sheet = guidesSheet_(false);
+    if (sheet && sheet.getLastRow() >= 2) {
+      var values = sheet.getDataRange().getValues();
+      var headers = values[0].map(function(h){ return String(h || '').trim(); });
+      var rowIndex = findGuideRow_(sheet, headers, numero);
+      if (rowIndex > 0) guide = rowToObj_(headers, values[rowIndex - 1]);
+    }
+  }
+  var html;
+  if (!guide) {
+    html = '<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Guía no encontrada · Fragua</title><body style="font:16px Arial,sans-serif;background:#f3f6fa;padding:24px;color:#14263e"><main style="max-width:620px;margin:8vh auto;background:white;padding:28px;border-radius:18px"><h1>Guía no encontrada</h1><p>Revisa el código QR o comunícate con Envíos Fragua.</p></main></body></html>';
+    return HtmlService.createHtmlOutput(html).setTitle('Guía no encontrada · Fragua');
+  }
+  var transit = normalizeHeader_(guide.Estado).indexOf('transito') >= 0;
+  var signed = Boolean(guide.FirmaEntrega);
+  var signature = signed && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(String(guide.FirmaEntrega)) ? guide.FirmaEntrega : '';
+  var endpoint = ScriptApp.getService().getUrl() || '';
+  html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Guía ${escapeEmail_(guide.Numero)} · Fragua</title><style>
+    *{box-sizing:border-box}body{margin:0;padding:20px;background:#f1f5f9;color:#14263e;font:15px Arial,sans-serif}.card{max-width:720px;margin:3vh auto;background:#fff;border:1px solid #dce4ed;border-radius:20px;overflow:hidden;box-shadow:0 12px 36px #14263e12}.head{padding:24px;background:#14263e;color:white;border-bottom:4px solid #f58220}.head small{color:#ffc17e;letter-spacing:2px;font-weight:bold}.head h1{margin:8px 0 0;font-size:27px}.body{padding:24px}.status{display:inline-block;background:#e5f5ec;color:#17633c;border-radius:30px;padding:8px 14px;font-weight:bold}.fields{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:20px 0}.field{padding:13px;background:#f7f9fc;border-radius:10px;overflow-wrap:anywhere}.field small{display:block;color:#6b7b90;margin-bottom:6px}.field.full{grid-column:1/-1}.notice{padding:13px 15px;border-radius:10px;background:#fff4e8;color:#774314;margin:16px 0}.sign{margin-top:24px;padding-top:22px;border-top:1px solid #e5eaf0}.sign h2{font-size:21px}.sign p,.muted{color:#65748b;line-height:1.55}label{display:block;font-weight:bold;margin:14px 0 7px}input{width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:9px;font-size:16px}canvas{display:block;width:100%;height:170px;border:2px dashed #aab8c9;border-radius:10px;background:#fff;touch-action:none}.actions{display:flex;justify-content:space-between;gap:12px;margin-top:14px}button{padding:12px 16px;border:0;border-radius:9px;font-size:15px;font-weight:bold;cursor:pointer}.clear{background:#edf1f5;color:#31435a}.save{background:#e97913;color:white}.proof{max-width:100%;border:1px solid #dce4ed;border-radius:10px;margin-top:10px}.footer{text-align:center;color:#77869a;font-size:12px;padding:0 24px 24px}@media(max-width:560px){body{padding:10px}.body{padding:18px}.fields{grid-template-columns:1fr}.field.full{grid-column:auto}}
+  </style></head><body><main class="card"><header class="head"><small>ENVÍOS Y TRANSPORTE</small><h1>Ficha de envío · ${escapeEmail_(guide.Numero)}</h1></header><section class="body"><span class="status">${escapeEmail_(guide.Estado || 'Sin estado')}</span><div class="fields"><div class="field"><small>REMITENTE</small>${escapeEmail_(guide.Remitente || 'No informado')}</div><div class="field"><small>DESTINATARIO</small>${escapeEmail_(guide.Destinatario || 'No informado')}</div><div class="field full"><small>DIRECCIÓN</small>${escapeEmail_(guide.Direccion || 'No informada')}</div><div class="field"><small>FECHA</small>${escapeEmail_(guide.Fecha || 'No informada')}</div><div class="field"><small>OBSERVACIONES</small>${escapeEmail_(guide.Observaciones || 'Sin observaciones')}</div></div>${message ? '<div class="notice">' + escapeEmail_(message) + '</div>' : ''}${signed ? '<section class="sign"><h2>Entrega firmada</h2><p>Recibido por <strong>' + escapeEmail_(guide.RecibidoPor || 'No informado') + '</strong></p>' + (signature ? '<img class="proof" alt="Firma de quien recibió" src="' + signature + '">' : '') + '<p class="muted">Fecha: ' + escapeEmail_(guide.EntregadoEn || 'No informada') + '</p></section>' : transit ? `<form class="sign" id="delivery-form" method="post" action="${escapeEmail_(endpoint)}"><h2>Firma de recibido</h2><p>Confirma la recepción escribiendo tu nombre y firmando en el recuadro.</p><input type="hidden" name="action" value="public-sign-delivery"><input type="hidden" name="numero" value="${escapeEmail_(guide.Numero)}"><input type="hidden" name="firma" id="signature-data"><label for="receiver">Nombre de quien recibe</label><input id="receiver" name="recibidoPor" maxlength="120" required autocomplete="name" placeholder="Nombre completo"><label for="signature-pad">Firma</label><canvas id="signature-pad" width="700" height="180" aria-label="Área para firmar"></canvas><div class="actions"><button class="clear" type="button" id="clear-signature">Borrar firma</button><button class="save" type="submit">Guardar firma y confirmar entrega</button></div></form>` : '<section class="sign"><h2>Firma de recibido</h2><p class="muted">La firma estará disponible cuando la guía pase a En tránsito.</p></section>'}</section><div class="footer">Seguimiento de guía · Fragua</div></main><script>
+    (function(){var canvas=document.getElementById('signature-pad');if(!canvas)return;var ctx=canvas.getContext('2d'),drawing=false,ink=false;ctx.lineWidth=3;ctx.lineCap='round';ctx.lineJoin='round';ctx.strokeStyle='#14263e';function point(e){var r=canvas.getBoundingClientRect();return[(e.clientX-r.left)*canvas.width/r.width,(e.clientY-r.top)*canvas.height/r.height]}canvas.addEventListener('pointerdown',function(e){drawing=true;ink=true;canvas.setPointerCapture(e.pointerId);var p=point(e);ctx.beginPath();ctx.moveTo(p[0],p[1]);e.preventDefault()});canvas.addEventListener('pointermove',function(e){if(!drawing)return;var p=point(e);ctx.lineTo(p[0],p[1]);ctx.stroke();e.preventDefault()});function stop(){drawing=false}canvas.addEventListener('pointerup',stop);canvas.addEventListener('pointercancel',stop);document.getElementById('clear-signature').addEventListener('click',function(){ctx.clearRect(0,0,canvas.width,canvas.height);ink=false});document.getElementById('delivery-form').addEventListener('submit',function(e){if(!ink){e.preventDefault();alert('Firma dentro del recuadro antes de continuar.');return}document.getElementById('signature-data').value=canvas.toDataURL('image/png')})})();
+  </script></body></html>`;
+  return HtmlService.createHtmlOutput(html).setTitle('Guía ' + String(guide.Numero) + ' · Fragua');
 }
 
 function findGuideRow_(sheet, headers, numero) {
